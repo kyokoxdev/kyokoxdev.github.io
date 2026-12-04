@@ -17,19 +17,32 @@
 
 .aq-tray {
   position: relative;
-  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.25rem;
+  display: flex; align-items: center; gap: .4rem 1rem;
   padding: .5rem 1.25rem calc(.5rem + env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
-.aq-group { display: flex; flex-wrap: wrap; gap: .15rem; }
-.aq-group + .aq-group { padding-left: 1.25rem; border-left: 1px solid var(--line); }
+.aq-tabs { display: flex; flex-direction: column; gap: .25rem; flex: none; }
+.aq-tab {
+  font: inherit; font-size: .8rem; line-height: 1.2;
+  padding: .3rem .8rem; border-radius: 999px;
+  border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer;
+}
+.aq-tab:hover { background: var(--soft); color: var(--text); }
+.aq-tab[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+/* One row of items per group; it scrolls sideways (wheel, swipe or trackpad) when it doesn't fit. */
+.aq-group {
+  flex: 1; min-width: 0; display: flex; gap: .15rem;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin;
+}
+.aq-group[hidden] { display: none; }
 .aq-item {
+  flex: none;
   display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: .3rem;
-  width: 4.6rem; height: 3.7rem; padding: .3rem .2rem;
+  width: 4.8rem; height: 4rem; padding: .3rem .2rem;
   border: 0; border-radius: 8px; background: none;
   color: var(--muted); font: inherit; font-size: .7rem; line-height: 1.1;
-  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  cursor: grab; touch-action: pan-x; user-select: none; -webkit-user-select: none;
 }
 .aq-item:hover { background: var(--soft); color: var(--text); }
 .aq-item canvas { image-rendering: pixelated; flex: none; pointer-events: none; }
@@ -67,8 +80,8 @@
 .aq-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
 
 @media (max-width: 40rem) {
-  .aq-tray { gap: .3rem .75rem; padding-inline: .75rem; }
-  .aq-group + .aq-group { padding-left: 0; border-left: 0; }
-  .aq-item { width: 3.9rem; height: 3.4rem; font-size: .65rem; }
-  .aq-actions { margin-left: 0; width: 100%; justify-content: flex-end; }
+  .aq-tray { flex-wrap: wrap; gap: .3rem .75rem; padding-inline: .75rem; }
+  .aq-tabs { flex-direction: row; }
+  .aq-group { order: 3; flex-basis: 100%; }
+  .aq-item { width: 4rem; height: 3.6rem; font-size: .65rem; }
 }

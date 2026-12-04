@@ -19,8 +19,12 @@ body_class: app
   </div>
 
   <div class="aq-tray" id="aq-tray">
+    <div class="aq-tabs" role="group" aria-label="Show">
+      <button type="button" class="aq-tab" data-tab="fish" aria-pressed="true">Fish</button>
+      <button type="button" class="aq-tab" data-tab="decor" aria-pressed="false">Decor</button>
+    </div>
     <div class="aq-group" role="group" aria-label="Fish" data-group="fish"></div>
-    <div class="aq-group" role="group" aria-label="Decor" data-group="decor"></div>
+    <div class="aq-group" role="group" aria-label="Decor" data-group="decor" hidden></div>
     <div class="aq-actions">
       <button type="button" class="aq-btn" id="aq-share">Share</button>
       <button type="button" class="aq-btn" id="aq-clear">Clear</button>
