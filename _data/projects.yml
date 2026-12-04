@@ -1,0 +1,31 @@
+# Projects page, top to bottom. `url` can be a site path (/aquarius/) or a full link.
+- name: Aquarius
+  url: /aquarius/
+  description: "A tiny pixel-art aquarium you build yourself. Drag in fish and plants, feed them, give them names, and share your tank with a link."
+  meta: "Web app · play it here"
+  featured: true
+
+- name: mw2nx
+  url: https://github.com/kyokoxdev/mw2nx
+  description: "Call of Duty: Modern Warfare 2 for the Nintendo Switch, statically recompiled from the Xbox 360 build."
+  meta: "C · static recompilation"
+
+- name: iw4L-nx
+  url: https://github.com/kyokoxdev/iw4L-nx
+  description: "A Nintendo Switch (Horizon) port of IW4L."
+  meta: "Rust"
+
+- name: CS2Vault
+  url: https://github.com/kyokoxdev/CS2Vault
+  description: "Market intelligence dashboard for Counter-Strike 2 skins: real-time price tracking, portfolio management and AI-powered market analysis."
+  meta: "TypeScript · Next.js · Prisma"
+
+- name: llm-static-repair
+  url: https://github.com/kyokoxdev/llm-static-repair
+  description: "Automated bug detection, patch generation and verification by pairing an LLM with static analysis. Web app and CLI."
+  meta: "Python"
+
+- name: opentrip
+  url: https://github.com/kyokoxdev/opentrip
+  description: "An open-source trip telemetry tracker."
+  meta: "TypeScript"

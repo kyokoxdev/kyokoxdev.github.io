@@ -1,0 +1,21 @@
+title: yuki's notes
+description: Writing about my life and the things I enjoy.
+author: Yuki
+email: kyokoxdev@gmail.com
+github_username: kyokoxdev
+url: https://kyokoxdev.github.io
+lang: en
+
+permalink: /articles/:title/
+timezone: Asia/Ho_Chi_Minh
+
+plugins:
+  - jekyll-feed
+  - jekyll-seo-tag
+
+exclude:
+  - README.md
+  - Gemfile
+  - Gemfile.lock
+  - vendor
+  - .bundle

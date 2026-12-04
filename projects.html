@@ -1,0 +1,16 @@
+---
+layout: default
+title: Projects
+permalink: /projects/
+---
+<h1 class="page-title">Projects</h1>
+<ul class="projects">
+  {% for p in site.data.projects %}
+  <li class="project{% if p.featured %} project--featured{% endif %}">
+    <h2><a href="{{ p.url | relative_url }}">{{ p.name }}</a></h2>
+    <p>{{ p.description }}</p>
+    {% if p.meta %}<p class="tags">{{ p.meta }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+<p><a href="https://github.com/{{ site.github_username }}?tab=repositories">More on GitHub →</a></p>

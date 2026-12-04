@@ -1,0 +1,47 @@
+---
+layout: default
+title: Aquarius
+description: Build your own little pixel aquarium. Drag in fish and plants, feed them, name them, and share your tank.
+body_class: app
+---
+<link rel="stylesheet" href="{{ '/aquarius/aquarius.css' | relative_url }}">
+
+<div class="aq">
+  <div class="aq-shared" id="aq-shared" hidden>
+    <span>You're looking at a shared tank. Changes won't be saved unless you keep it.</span>
+    <button type="button" class="aq-btn" data-keep>Keep it as my tank</button>
+    <button type="button" class="aq-btn" data-mine>Back to my tank</button>
+  </div>
+
+  <div class="aq-tank-wrap" id="aq-tank-wrap">
+    <canvas id="aq-tank" role="img" aria-label="Your aquarium. Click the water to drop food, click a fish to name it, and drag things to move them. Drag something out of the tank to remove it."></canvas>
+    <p class="aq-toast" id="aq-toast" role="status" aria-live="polite"></p>
+  </div>
+
+  <div class="aq-tray" id="aq-tray">
+    <div class="aq-group" role="group" aria-label="Fish" data-group="fish"></div>
+    <div class="aq-group" role="group" aria-label="Decor" data-group="decor"></div>
+    <div class="aq-actions">
+      <button type="button" class="aq-btn" id="aq-share">Share</button>
+      <button type="button" class="aq-btn" id="aq-clear">Clear</button>
+    </div>
+    <p class="aq-remove-hint" aria-hidden="true">Drop here to remove</p>
+  </div>
+</div>
+
+<canvas id="aq-ghost" aria-hidden="true"></canvas>
+
+<dialog id="aq-rename">
+  <form method="dialog">
+    <label>Name your <span data-species>fish</span>
+      <input name="name" maxlength="20" autocomplete="off" placeholder="e.g. Mochi">
+    </label>
+    <div class="aq-dialog-actions">
+      <button type="button" class="aq-btn" data-cancel>Cancel</button>
+      <button type="submit" class="aq-btn aq-btn--primary" value="ok">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="{{ '/aquarius/sprites.js' | relative_url }}"></script>
+<script src="{{ '/aquarius/aquarius.js' | relative_url }}"></script>
