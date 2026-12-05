@@ -19,12 +19,18 @@ body_class: app
   </div>
 
   <div class="aq-tray" id="aq-tray">
+    <button type="button" class="aq-pull" id="aq-pull" aria-expanded="false" aria-label="Show all items"></button>
     <div class="aq-tabs" role="group" aria-label="Show">
       <button type="button" class="aq-tab" data-tab="fish" aria-pressed="true">Fish</button>
       <button type="button" class="aq-tab" data-tab="decor" aria-pressed="false">Decor</button>
+      <button type="button" class="aq-tab" data-tab="floor" aria-pressed="false">Floor</button>
     </div>
-    <div class="aq-group" role="group" aria-label="Fish" data-group="fish"></div>
-    <div class="aq-group" role="group" aria-label="Decor" data-group="decor" hidden></div>
+    <div class="aq-strip" id="aq-strip">
+      <div class="aq-group" role="group" aria-label="Fish" data-group="fish"></div>
+      <div class="aq-group" role="group" aria-label="Decor" data-group="decor" hidden></div>
+      <div class="aq-group" role="group" aria-label="Floor" data-group="floor" hidden></div>
+      <button type="button" class="aq-more" id="aq-more" aria-label="Scroll to more items" tabindex="-1">&gt;</button>
+    </div>
     <div class="aq-actions">
       <button type="button" class="aq-btn" id="aq-share">Share</button>
       <button type="button" class="aq-btn" id="aq-clear">Clear</button>

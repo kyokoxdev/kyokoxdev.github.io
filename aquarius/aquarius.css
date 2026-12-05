@@ -1,4 +1,4 @@
-.aq { flex: 1; display: flex; flex-direction: column; min-height: 0; width: 100%; }
+.aq { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; width: 100%; }
 
 .aq-shared { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .5rem 1.25rem; background: var(--soft); font-size: .9rem; }
 .aq-shared[hidden] { display: none; }
@@ -30,12 +30,47 @@
 }
 .aq-tab:hover { background: var(--soft); color: var(--text); }
 .aq-tab[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
-/* One row of items per group; it scrolls sideways (wheel, swipe or trackpad) when it doesn't fit. */
+/* One row of items per group; it scrolls sideways (wheel, swipe or trackpad) when it doesn't fit,
+   with no scrollbar: a nudging '>' at the right edge says there's more. */
+.aq-strip { position: relative; flex: 1; min-width: 0; display: flex; }
 .aq-group {
   flex: 1; min-width: 0; display: flex; gap: .15rem;
-  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
 }
+.aq-group::-webkit-scrollbar { display: none; }
 .aq-group[hidden] { display: none; }
+.aq-more {
+  display: none; position: absolute; top: 0; right: 0; bottom: 0; width: 2rem; padding: 0 0 0 .7rem;
+  border: 0; background: linear-gradient(to right, transparent, var(--bg) 55%);
+  color: var(--muted); font: inherit; font-size: .9rem; font-weight: 600; cursor: pointer;
+}
+.aq-more:hover { color: var(--text); }
+.aq-strip.more .aq-more { display: block; animation: aq-nudge 1.4s ease-in-out infinite; }
+@keyframes aq-nudge { 50% { transform: translateX(3px); } }
+
+/* The notch on top of the tray: pull it up (or tap it) to see every item at once. */
+.aq-pull {
+  position: absolute; bottom: 100%; left: 50%; width: 3.25rem; height: 1rem; margin-bottom: -1px;
+  transform: translateX(-50%);
+  border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0;
+  background: var(--bg); color: var(--muted); cursor: grab; touch-action: none; padding: 0;
+}
+.aq-pull::before {
+  content: ''; position: absolute; left: 50%; top: 55%; width: .38rem; height: .38rem;
+  border: solid currentColor; border-width: 2px 0 0 2px;
+  transform: translate(-50%, -30%) rotate(45deg); transition: transform .2s;
+}
+.aq-pull:hover { color: var(--text); }
+.aq-tray.open .aq-pull::before { transform: translate(-50%, -80%) rotate(225deg); }
+.aq-tray.open {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; align-items: flex-start;
+  box-shadow: 0 -6px 20px rgba(20, 16, 12, .12); animation: aq-up .18s ease-out;
+}
+.aq-tray.open .aq-group { flex-wrap: wrap; align-content: flex-start; overflow: hidden auto; max-height: min(60vh, 26rem); }
+@keyframes aq-up { from { transform: translateY(1.5rem); opacity: .6; } }
+@media (prefers-reduced-motion: reduce) {
+  .aq-strip.more .aq-more, .aq-tray.open { animation: none; }
+}
 .aq-item {
   flex: none;
   display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: .3rem;
@@ -46,6 +81,9 @@
 }
 .aq-item:hover { background: var(--soft); color: var(--text); }
 .aq-item canvas { image-rendering: pixelated; flex: none; pointer-events: none; }
+.aq-item[data-bed] { cursor: pointer; }
+.aq-swatch { width: 48px; height: 32px; border-radius: 6px; }
+.aq-item[aria-pressed="true"] { background: var(--soft); color: var(--text); box-shadow: inset 0 0 0 2px var(--text); }
 .aq-actions { display: flex; gap: .5rem; margin-left: auto; }
 
 .aq-btn {
@@ -82,6 +120,6 @@
 @media (max-width: 40rem) {
   .aq-tray { flex-wrap: wrap; gap: .3rem .75rem; padding-inline: .75rem; }
   .aq-tabs { flex-direction: row; }
-  .aq-group { order: 3; flex-basis: 100%; }
+  .aq-strip { order: 3; flex-basis: 100%; }
   .aq-item { width: 4rem; height: 3.6rem; font-size: .65rem; }
 }

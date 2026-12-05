@@ -8,6 +8,7 @@
   const K = 0.45;          // perspective: the back glass looks 1/(1+K) the size of the front glass
   const FOG_N = 6;         // baked fog levels, front to back
   const FOG = '#3d8494';   // what things fade towards the further back they are
+  const R = 2;             // sprites and textures are drawn at R pixels per sprite px
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const $ = (id) => document.getElementById(id);
@@ -29,31 +30,60 @@
   const beh = (it) => SPR[it.type].beh || 'swim';
   const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
 
-  // ---- Sprites: bake each pixel grid, plus a dark outline, into a 1x canvas + hit mask ----
+  // ---- Sprites: bake each pixel grid at R x its resolution, plus a dark outline, into a canvas + hit mask ----
+  // Grids are doubled with Scale2x, which rounds off corners and smooths diagonals instead of just
+  // making the pixels bigger, then get a light top edge and a shaded bottom edge, then a thin outline.
+  // w and h stay in sprite px (the grid's own units); the canvas is R times that.
   const toRGBA = (() => {
     const g = canvas(1, 1).getContext('2d', { willReadFrequently: true });
     return (col) => { g.clearRect(0, 0, 1, 1); g.fillStyle = col; g.fillRect(0, 0, 1, 1); return [...g.getImageData(0, 0, 1, 1).data]; };
   })();
 
+  function scale2x(rows) {
+    const h = rows.length, w = rows[0].length, out = [];
+    const at = (x, y) => (x >= 0 && y >= 0 && x < w && y < h ? rows[y][x] : '.');
+    for (let y = 0; y < h; y++) {
+      let r0 = '', r1 = '';
+      for (let x = 0; x < w; x++) {
+        const p = at(x, y), a = at(x, y - 1), b = at(x + 1, y), c = at(x - 1, y), d = at(x, y + 1);
+        r0 += (c === a && c !== d && a !== b ? a : p) + (a === b && a !== c && b !== d ? b : p);
+        r1 += (d === c && d !== b && c !== a ? c : p) + (b === d && b !== a && d !== c ? d : p);
+      }
+      out.push(r0, r1);
+    }
+    return out;
+  }
+
   const base = {};
   for (const [id, d] of Object.entries(SPR)) {
     const pad = d.outline === false ? 0 : 1;
-    const w = d.px[0].length + pad * 2, h = d.px.length + pad * 2;
+    const w = d.px[0].length + pad * 2, h = d.px.length + pad * 2, fw = w * R, fh = h * R, fp = pad * R;
     const pal = {};
     for (const [k, v] of Object.entries(d.pal)) pal[k] = toRGBA(v);
-    let px = new Array(w * h).fill(null);
-    d.px.forEach((row, y) => [...row].forEach((ch, x) => { if (pal[ch]) px[(y + pad) * w + x + pad] = pal[ch]; }));
+    let px = new Array(fw * fh).fill(null);
+    scale2x(d.px).forEach((row, y) => [...row].forEach((ch, x) => { if (pal[ch]) px[(y + fp) * fw + x + fp] = pal[ch]; }));
+    const at = (x, y) => (x >= 0 && y >= 0 && x < fw && y < fh ? px[y * fw + x] : null);
     if (pad) {
-      const at = (x, y) => (x >= 0 && y >= 0 && x < w && y < h ? px[y * w + x] : null);
+      const mix = (p, v, k) => [p[0] + (v - p[0]) * k, p[1] + (v - p[1]) * k, p[2] + (v - p[2]) * k, p[3]];
+      px = px.map((p, i) => {
+        if (!p) return p;
+        const x = i % fw, y = (i - x) / fw;
+        return !at(x, y - 1) ? mix(p, 255, 0.22) : !at(x, y + 1) ? mix(p, 0, 0.18) : p; // lit from above
+      });
       px = px.map((p, i) => {
         if (p) return p;
-        const x = i % w, y = (i - x) / w;
+        const x = i % fw, y = (i - x) / fw;
         const n = at(x, y + 1) || at(x, y - 1) || at(x - 1, y) || at(x + 1, y);
         return n && [n[0] * 0.4 + 10, n[1] * 0.4 + 18, n[2] * 0.4 + 26, 255]; // darker, cooler shade of its neighbour
       });
     }
-    const c = canvas(w, h), g = c.getContext('2d'), img = g.createImageData(w, h), mask = new Uint8Array(w * h);
-    px.forEach((p, i) => { if (p) { img.data.set(p, i * 4); mask[i] = 1; } });
+    const c = canvas(fw, fh), g = c.getContext('2d'), img = g.createImageData(fw, fh), mask = new Uint8Array(w * h);
+    px.forEach((p, i) => {
+      if (!p) return;
+      img.data.set(p, i * 4);
+      const x = i % fw;
+      mask[Math.floor((i - x) / fw / R) * w + Math.floor(x / R)] = 1;
+    });
     g.putImageData(img, 0, 0);
     base[id] = { c, w, h, mask };
   }
@@ -85,7 +115,7 @@
   // World space is the inside of the tank: x across and y down, in device pixels of the front glass;
   // z from 0 (front glass) to 1 (back glass). Everything is projected towards a vanishing point VP
   // that drifts with the pointer, so the tank shifts with parallax. Items store x, y, z in 0..1.
-  let W = 0, H = 0, DPR = 1, S = 0;
+  let W = 0, H = 0, DPR = 1, S = 0, P = 0; // S: device px per sprite px; P = S / R, one fine pixel
   let F = { l: 0, t: 0, w: 1, h: 1 };   // the front glass
   let D = 1;                              // tank depth in px, for swim speeds along z
   let WY = 0, FLOOR = 0, SLOPE = 0;       // water line, sand line at the front glass, sand rise to the back
@@ -121,7 +151,23 @@
   let hover = null;
   let t = 0;
   let stoneTimer = 0;
-  const STONE = { k: 'stone', x: 0.94, z: 0.86 };   // the air stone is part of the tank, not an item
+  // The tank's own kit, not items: air stone, heater and filter (drawn in depth order with everything else).
+  const STONE = { k: 'stone', x: 0.94, z: 0.86, draw: drawStone };
+  const HEATER = { k: 'kit', x: 0.045, z: 0.95, draw: drawHeater };
+  const FILTER = { k: 'kit', x: 0.86, z: 0.97, draw: drawFilter };
+  let temp = 76.5, heating = true; // °F; the heater holds 78
+  let door = 0;                    // feeding door, seconds left open
+  let fallTimer = 0;
+  // Floor beds. Sand: [base, dark grit, light grit, ripple, odd pebble]. Stones: base shows in the gaps, size in fine px.
+  const BEDS = {
+    sand: { name: 'Sand', sand: ['#e3cf9f', '#cdb57f', '#f4e8c8', '#d6bf8a', '#9a8e7e'] },
+    white: { name: 'White sand', sand: ['#ece8de', '#d6d0c2', '#fbfaf6', '#dfd9cb', '#a8a296'] },
+    black: { name: 'Black sand', sand: ['#3c3a38', '#2a2826', '#5e5a55', '#34322f', '#8a8278'] },
+    gravel: { name: 'Gravel', base: '#5e5448', size: [2, 4], stones: ['#8a8478', '#a59c8c', '#6d675e', '#b8ae9a', '#7a6a58', '#c9bda4', '#9a8a70', '#ddd2b8'] },
+    pebbles: { name: 'Pebbles', base: '#3e3a34', size: [4, 8], stones: ['#9a9284', '#b8ae9a', '#6d675e', '#d4cab6', '#7a6a58', '#58524a', '#a89070', '#e2dccf'] },
+    blue: { name: 'Blue gravel', base: '#1e3a5a', size: [2, 4], stones: ['#2f6fb8', '#4a8ad8', '#1f4f8a', '#7ab4ec', '#3a5f9a', '#a8d0f4'] },
+  };
+  let bed = 'sand';
   const motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random(), ph: rand(0, 6.28) }));
   const RAYS = [[0.1, 0.35, 0.05], [0.28, 0.7, 0.07], [0.47, 0.2, 0.04], [0.63, 0.55, 0.06], [0.82, 0.8, 0.05]];
 
@@ -132,9 +178,10 @@
     H = Math.max(200, Math.round(r.height * DPR));
     cv.width = W;
     cv.height = H;
-    const s = Math.max(2, Math.round(Math.min(r.width, r.height) / 165 * DPR));
-    if (s !== S) cache = new Map();
-    S = s;
+    const p = Math.max(1, Math.round(Math.min(r.width, r.height) / 165 / R * DPR));
+    if (p !== P) cache = new Map();
+    P = p;
+    S = P * R;
     const mx = Math.max(S * 6, Math.round(W * 0.035));
     const mt = Math.max(S * 11, Math.round(H * 0.075));
     const mb = Math.max(S * 9, Math.round(H * 0.08));
@@ -157,8 +204,8 @@
 
   // A tileable, looping caustic net: bright where two Voronoi cells meet, as the cells wander.
   function makeCaustics() {
-    const N = 64, FRAMES = 24, pts = [];
-    for (let i = 0; i < 11; i++) pts.push({ x: rand(0, N), y: rand(0, N), r: rand(2, 5), a: rand(0, 6.28), s: Math.random() < 0.5 ? -1 : 1 });
+    const N = 64 * R, FRAMES = 24, pts = [];
+    for (let i = 0; i < 11; i++) pts.push({ x: rand(0, N), y: rand(0, N), r: rand(2, 5) * R, a: rand(0, 6.28), s: Math.random() < 0.5 ? -1 : 1 });
     const frames = [];
     for (let f = 0; f < FRAMES; f++) {
       const ang = f / FRAMES * Math.PI * 2;
@@ -174,7 +221,7 @@
           if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
         }
         const e = Math.sqrt(d2) - Math.sqrt(d1);
-        img.data.set([235, 255, 240, e < 1 ? 200 : e < 2.2 ? 80 : 0], (y * N + x) * 4);
+        img.data.set([235, 255, 240, e < 1.2 ? 200 : e < 2.8 ? 80 : 0], (y * N + x) * 4);
       }
       g.putImageData(img, 0, 0);
       frames.push(c);
@@ -183,7 +230,7 @@
   }
 
   function paintStatic() {
-    const tw = Math.ceil(F.w / S), th = Math.ceil(F.h / S);
+    const tw = Math.ceil(F.w / P), th = Math.ceil(F.h / P);
     let seed = 7;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     airCol = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#faf6ec';
@@ -204,7 +251,7 @@
     }
     const range = (y0, amp, f, col, hi, ph) => {
       for (let x = 0; x < tw; x++) {
-        const n = 0.55 + 0.25 * Math.sin(x * f + ph) + 0.15 * Math.sin(x * f * 2.7 + ph * 2) + 0.05 * Math.sin(x * f * 7.1);
+        const X = x / R, n = 0.55 + 0.25 * Math.sin(X * f + ph) + 0.15 * Math.sin(X * f * 2.7 + ph * 2) + 0.05 * Math.sin(X * f * 7.1);
         const y = Math.round(th * y0 - amp * th * n - (rnd() < 0.25 ? 1 : 0));
         bg.fillStyle = col; bg.fillRect(x, y, 1, th - y);
         bg.fillStyle = hi; bg.fillRect(x, y, 1, 1);
@@ -212,63 +259,58 @@
     };
     range(0.68, 0.24, 0.045, '#4b93a0', '#6fb0b6', 1);
     bg.fillStyle = '#3f8592';
-    for (let i = 0; i < tw / 8; i++) {
+    for (let i = 0; i < tw / 8 / R; i++) {
       const x = rnd() * tw, len = th * (0.1 + rnd() * 0.2), yb = th * (0.72 + rnd() * 0.1);
-      for (let y = 0; y < len; y++) bg.fillRect(Math.round(x + Math.sin(y * 0.25 + i) * 1.5), Math.round(yb - y), 1, 1);
+      for (let y = 0; y < len; y++) bg.fillRect(Math.round(x + Math.sin(y / R * 0.25 + i) * 1.5 * R), Math.round(yb - y), 1, 1);
     }
     range(0.86, 0.2, 0.07, '#367a8a', '#4f97a2', 4);
     backFrame = canvas(tw, th);
     bPat = caustics.map((c) => backFrame.getContext('2d').createPattern(c, 'repeat'));
 
-    // Sand floor seen from above, back glass at row 0, with ripples, grit and the odd pebble.
-    const fd = 40;
+    // The floor bed seen from above, back glass at row 0.
+    const fd = 40 * R;
     floorTex = canvas(tw, fd);
-    const fg = floorTex.getContext('2d');
-    fg.fillStyle = '#e3cf9f';
-    fg.fillRect(0, 0, tw, fd);
-    for (let y = 0; y < fd; y++) for (let x = 0; x < tw; x++) {
-      const r = rnd();
-      const ripple = Math.sin(y * 1.3 + Math.sin(x * 0.09) * 1.8) > 0.82;
-      const col = r < 0.012 ? '#9a8e7e' : r < 0.07 ? '#cdb57f' : r < 0.12 ? '#f4e8c8' : ripple ? '#d6bf8a' : null;
-      if (col) { fg.fillStyle = col; fg.fillRect(x, y, 1, 1); }
-    }
+    paintBed(floorTex.getContext('2d'), tw, fd, rnd, 0.6);
     floorFrame = canvas(tw, fd);
     const ffg = floorFrame.getContext('2d');
     fPat = caustics.map((c) => ffg.createPattern(c, 'repeat'));
     floorFog = ffg.createLinearGradient(0, 0, 0, fd);
     floorFog.addColorStop(0, 'rgba(61,132,148,0.55)');
     floorFog.addColorStop(1, 'rgba(61,132,148,0)');
-    floorBig = canvas(tw * S, fd * S);
+    floorBig = canvas(tw * P, fd * P);
     floorBig.getContext('2d').imageSmoothingEnabled = false;
 
-    // Sand and gravel layers pressed against the front glass.
-    const sh = Math.ceil((F.h - FLOOR) / S) + 3, gravel = Math.round(sh * 0.45);
+    // The bed pressed against the front glass: sand over a gravel layer, or stones all the way down.
+    const b = BEDS[bed], sh = Math.ceil((F.h - FLOOR) / P) + 3 * R, gravel = b.sand ? Math.round(sh * 0.45) : Math.round(sh * 0.3);
     subTex = canvas(tw, sh);
     const sg = subTex.getContext('2d');
-    sg.fillStyle = '#dcc690';
-    sg.fillRect(0, 0, tw, sh);
-    for (let x = 0; x < tw; x++) {
-      const gy = gravel + Math.round(Math.sin(x * 0.3) + rnd() * 1.5);
-      sg.fillStyle = '#5e5448';
-      sg.fillRect(x, gy, 1, sh - gy);
-      for (let y = 2; y < gy; y++) {
-        const r = rnd();
-        if (r < 0.08) { sg.fillStyle = '#c4ab74'; sg.fillRect(x, y, 1, 1); } else if (r < 0.13) { sg.fillStyle = '#efe0b6'; sg.fillRect(x, y, 1, 1); }
+    if (b.sand) {
+      sg.fillStyle = b.sand[0];
+      sg.fillRect(0, 0, tw, sh);
+      for (let x = 0; x < tw; x++) {
+        const gy = gravel + Math.round((Math.sin(x / R * 0.3) + rnd() * 1.5) * R);
+        sg.fillStyle = '#5e5448';
+        sg.fillRect(x, gy, 1, sh - gy);
+        for (let y = 2 * R; y < gy; y++) {
+          const r = rnd();
+          if (r < 0.08) { sg.fillStyle = b.sand[1]; sg.fillRect(x, y, 1, 1); } else if (r < 0.13) { sg.fillStyle = b.sand[2]; sg.fillRect(x, y, 1, 1); }
+        }
       }
-    }
-    const pebbles = ['#8a8478', '#a59c8c', '#6d675e', '#b8ae9a', '#7a6a58', '#9a8a70'];
-    for (let i = 0; i < tw * (sh - gravel) / 3; i++) {
-      const x = Math.floor(rnd() * tw), y = gravel + Math.floor(rnd() * (sh - gravel)), s = rnd() < 0.35 ? 3 : 2;
-      sg.fillStyle = pebbles[Math.floor(rnd() * pebbles.length)];
-      sg.fillRect(x, y, s, s);
-      sg.fillStyle = 'rgba(255,255,255,0.35)'; sg.fillRect(x, y, 1, 1);
-      sg.fillStyle = 'rgba(0,0,0,0.3)'; sg.fillRect(x + s - 1, y + s - 1, 1, 1);
+      const pebbles = ['#8a8478', '#a59c8c', '#6d675e', '#b8ae9a', '#7a6a58', '#9a8a70'];
+      for (let i = 0; i < tw * (sh - gravel) / 6; i++) {
+        const x = Math.floor(rnd() * tw), y = gravel + Math.floor(rnd() * (sh - gravel)), s = rnd() < 0.35 ? 4 : 3;
+        sg.fillStyle = pebbles[Math.floor(rnd() * pebbles.length)];
+        sg.fillRect(x, y, s, s);
+        sg.fillStyle = 'rgba(255,255,255,0.35)'; sg.fillRect(x, y, 1, 1);
+        sg.fillStyle = 'rgba(0,0,0,0.3)'; sg.fillRect(x + s - 1, y + s - 1, 1, 1);
+      }
+    } else {
+      paintBed(sg, tw, sh, rnd, 0.85);
     }
     for (let x = 0; x < tw; x++) {
-      const y0 = Math.round(1 + Math.sin(x * 0.21) * 0.6 + Math.sin(x * 0.07 + 2) * 0.8);
+      const y0 = Math.round((1 + Math.sin(x / R * 0.21) * 0.6 + Math.sin(x / R * 0.07 + 2) * 0.8) * R);
       sg.clearRect(x, 0, 1, y0);
-      sg.fillStyle = '#f0e2b8';
-      sg.fillRect(x, y0, 1, 1);
+      if (b.sand) { sg.fillStyle = b.sand[2]; sg.fillRect(x, y0, 1, 1); }
     }
     const dark = sg.createLinearGradient(0, gravel, 0, sh);
     dark.addColorStop(0, 'rgba(20,14,8,0)');
@@ -289,10 +331,36 @@
     }
   }
 
+  // Paint a bed into g: grit and ripples for sand, or packed stones, squash = how flat they look.
+  function paintBed(g, w, h, rnd, squash, id = bed) {
+    const b = BEDS[id];
+    g.fillStyle = b.sand ? b.sand[0] : b.base;
+    g.fillRect(0, 0, w, h);
+    if (b.sand) {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const r = rnd();
+        const ripple = Math.sin(y / R * 1.3 + Math.sin(x / R * 0.09) * 1.8) > 0.82;
+        const col = r < 0.012 ? b.sand[4] : r < 0.07 ? b.sand[1] : r < 0.12 ? b.sand[2] : ripple ? b.sand[3] : null;
+        if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+      }
+      return;
+    }
+    const [lo, hi] = b.size;
+    for (let i = 0, n = w * h / (lo * hi * squash) * 1.5; i < n; i++) {
+      const sw = lo + Math.floor(rnd() * (hi - lo + 1)), sh = Math.max(2, Math.round(sw * squash));
+      const x = Math.floor(rnd() * (w + sw)) - sw, y = Math.floor(rnd() * (h + sh)) - sh;
+      g.fillStyle = b.stones[Math.floor(rnd() * b.stones.length)];
+      if (sw < 4) g.fillRect(x, y, sw, sh);
+      else { g.fillRect(x + 1, y, sw - 2, sh); g.fillRect(x, y + 1, sw, sh - 2); }
+      g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x + (sw < 4 ? 0 : 1), y + (sw < 4 ? 0 : 1), sw < 6 ? 1 : 2, 1);
+      g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(x + 1, y + sh - 1, Math.max(1, sw - 2), 1);
+    }
+  }
+
   // Per frame, at texture resolution: lay the moving caustics over the sand and the backdrop.
   function compose() {
     const f = reduceMotion ? 0 : Math.floor(t * 10) % caustics.length;
-    const ox = reduceMotion ? 0 : (t * 1.2) % 64, oy = reduceMotion ? 0 : (t * 0.7) % 64;
+    const N = caustics[0].width, ox = reduceMotion ? 0 : (t * 1.2 * R) % N, oy = reduceMotion ? 0 : (t * 0.7 * R) % N;
     let g = floorFrame.getContext('2d');
     const fw = floorFrame.width, fh = floorFrame.height;
     g.globalCompositeOperation = 'copy';
@@ -370,6 +438,7 @@
   function serialize() {
     return {
       v: 2,
+      b: bed,
       i: items.map((it) => isFish(it)
         ? (it.name ? [it.type, r3(it.x), r3(it.y), r3(it.z), it.name] : [it.type, r3(it.x), r3(it.y), r3(it.z)])
         : [it.type, r3(it.x), r3(it.z)]),
@@ -382,6 +451,7 @@
     if (!obj || !Array.isArray(obj.i)) return false;
     const v1 = obj.v !== 2;
     const unit = (v) => (Number.isFinite(v) ? clamp(v, 0, 1) : Math.random());
+    bed = Object.hasOwn(BEDS, obj.b) ? obj.b : 'sand';
     items = [];
     for (const a of obj.i.slice(0, MAX_ITEMS)) {
       if (!Array.isArray(a) || !isPlaceable(a[0])) continue;
@@ -404,9 +474,11 @@
     let ok = false;
     try { ok = load(JSON.parse(localStorage.getItem(KEY))); } catch { ok = false; }
     if (!ok) starterTank();
+    setBed(bed);
   }
 
   function starterTank() {
+    bed = 'sand';
     items = [
       newDecor('kelp', 0.08, 0.85), newDecor('driftwood', 0.36, 0.8), newDecor('castle', 0.68, 0.92),
       newDecor('sword', 0.86, 0.6), newDecor('grass', 0.2, 0.55), newDecor('rock', 0.3, 0.3),
@@ -575,6 +647,7 @@
       });
     }
     ripples.push({ x: clamp(wx / F.w, 0, 1), z, age: 0 });
+    door = 1.2;
     // Puffers right next to the tap get a fright.
     for (const f of items) {
       if (!SPR[f.type].puff) continue;
@@ -627,6 +700,15 @@
       stoneTimer = rand(0.15, 0.4);
       bubble(STONE.x + rand(-1, 1) * S / F.w, (floorAt(STONE.z) - S * 2) / F.h, STONE.z);
     }
+    heating = temp < 77.5 || (heating && temp < 78.5);
+    temp += (heating ? 0.06 : -0.03) * dt;
+    door = Math.max(0, door - dt);
+    if ((fallTimer -= dt) < 0) { // the filter's spillway churns the surface
+      fallTimer = rand(0.2, 0.5);
+      const fx = (FILTER.x * F.w - S * 14 + rand(-6, 6) * S) / F.w;
+      ripples.push({ x: fx, z: FILTER.z, age: 0 });
+      bubble(fx, (WY + rand(3, 9) * S) / F.h, FILTER.z);
+    }
     for (const b of bubbles) {
       b.y -= b.vy * dt / F.h;
       b.x += Math.sin(t * 3 + b.ph) * S * 2 * dt / F.w;
@@ -651,10 +733,10 @@
     ctx.fill();
   }
 
-  // Draw a pre-scaled sprite a row at a time, each row nudged sideways by off(row) sprite px.
+  // Draw a pre-scaled sprite a fine row at a time, each row nudged sideways by off(row) fine px.
   function drawRows(img, x, y, off) {
-    for (let j = 0, n = img.height / S; j < n; j++) {
-      ctx.drawImage(img, 0, j * S, img.width, S, x + off(j) * S, y + j * S, img.width, S + 1);
+    for (let j = 0, n = img.height / P; j < n; j++) {
+      ctx.drawImage(img, 0, j * P, img.width, P, x + off(j) * P, y + j * P, img.width, P + 1);
     }
   }
 
@@ -714,7 +796,7 @@
       const a = proj(0, floorAt(z0), z0), b = proj(F.w, floorAt(z0), z0);
       const c = proj(0, floorAt(z1), z1), d = proj(F.w, floorAt(z1), z1);
       const xl = (a[0] + c[0]) / 2, xr = (b[0] + d[0]) / 2;
-      ctx.drawImage(floorBig, 0, i * S, bw, S, xl, a[1], xr - xl, c[1] - a[1] + 0.75);
+      ctx.drawImage(floorBig, 0, i * P, bw, P, xl, a[1], xr - xl, c[1] - a[1] + 0.75);
     }
   }
 
@@ -791,15 +873,15 @@
     ctx.scale(kx, ky);
     const x0 = -bw / 2, y0 = -bh / 2;
     if (b === 'jelly' && !reduceMotion) {
-      const n = bh / S;
-      drawRows(img, x0, y0, (j) => (j < d.bell ? 0 : Math.round(Math.sin(t * 2.4 + f.phase - j * 0.55) * (j - d.bell) / (n - d.bell) * 1.5)));
+      const n = bh / P, bell = d.bell * R;
+      drawRows(img, x0, y0, (j) => (j < bell ? 0 : Math.round(Math.sin(t * 2.4 + f.phase - j / R * 0.55) * (j - bell) / (n - bell) * 1.5 * R)));
     } else if (d.tail && !reduceMotion) {
-      const tc = Math.round(base[f.type].w * d.tail);
+      const tc = Math.round(base[f.type].w * d.tail) * R;
       for (let c = 0; c < tc; c++) {
-        const off = Math.round(Math.sin(f.wag - c * 0.8) * (1 - c / tc) * 1.2) * S;
-        ctx.drawImage(img, c * S, 0, S, bh, x0 + c * S, y0 + off, S + 1, bh);
+        const off = Math.round(Math.sin(f.wag - c / R * 0.8) * (1 - c / tc) * 1.2 * R) * P;
+        ctx.drawImage(img, c * P, 0, P, bh, x0 + c * P, y0 + off, P + 1, bh);
       }
-      ctx.drawImage(img, tc * S, 0, bw - tc * S, bh, x0 + tc * S, y0, bw - tc * S, bh);
+      ctx.drawImage(img, tc * P, 0, bw - tc * P, bh, x0 + tc * P, y0, bw - tc * P, bh);
     } else {
       ctx.drawImage(img, x0, y0);
     }
@@ -814,8 +896,8 @@
     ctx.scale(s, s);
     const x0 = -img.width / 2, y0 = -img.height;
     if (d.sway && !reduceMotion) {
-      const n = img.height / S;
-      drawRows(img, x0, y0, (j) => Math.round(Math.sin(t * 1.4 + it.phase + j * 0.28) * d.sway * (1 - j / n)));
+      const n = img.height / P;
+      drawRows(img, x0, y0, (j) => Math.round(Math.sin(t * 1.4 + it.phase + j / R * 0.28) * d.sway * R * (1 - j / n)));
     } else {
       ctx.drawImage(img, x0, y0);
     }
@@ -842,6 +924,73 @@
     ctx.fillStyle = 'rgba(28,46,48,0.55)';  // air line, up the corner and over the rim
     ctx.fillRect(top[0], top[1], Math.max(1, S * 0.8 * s), y - h - top[1]);
     ctx.drawImage(img, x - w / 2, y - h, w, h);
+  }
+
+  // A colour seen through z of water, faded towards FOG like the baked sprite fog levels.
+  const tints = new Map();
+  function tint(col, z) {
+    const key = col + z;
+    if (!tints.has(key)) {
+      const a = toRGBA(col), f = toRGBA(FOG), k = clamp(z, 0, 1) * 0.5;
+      tints.set(key, `rgba(${[0, 1, 2].map((i) => Math.round(a[i] + (f[i] - a[i]) * k))},${a[3] / 255})`);
+    }
+    return tints.get(key);
+  }
+  // A flat rectangle facing us at depth z, in world px.
+  const box = (x, y, w, h, z, col) => { const [a, b, s] = proj(x, y, z); ctx.fillStyle = tint(col, z); ctx.fillRect(a, b, w * s, h * s); };
+
+  // 50 W glass heater in the back-left corner: black head at the water line, the element in a glass
+  // tube on two suction cups. The element glows and the light turns red while it's heating.
+  function drawHeater() {
+    const z = HEATER.z, X = HEATER.x * F.w, top = WY - S * 4, gy = top + S * 8, len = (FLOOR - WY) * 0.6;
+    box(X + S, -S * 4, S * 1.5, S * 4 + top, z, '#1d1f22');                     // cord, over the rim
+    box(X - S * 2.5, gy, S * 5, len, z, 'rgba(235,250,246,0.45)');              // glass
+    box(X - S * 1.5, gy + S, S * 3, len - S * 2, z, heating ? '#e9a56a' : '#b8a48e'); // element
+    for (let y = gy + S * 2; y < gy + len - S * 2; y += S * 1.5) box(X - S * 1.5, y, S * 3, S * 0.6, z, heating ? '#ff6a1f' : '#7a6656');
+    if (heating) box(X - S * 4, gy, S * 8, len, z, 'rgba(255,150,70,0.14)');
+    box(X - S * 2.5, gy, S, len, z, 'rgba(255,255,255,0.6)');                   // glint
+    box(X - S * 2.5, gy + len - S * 1.5, S * 5, S * 1.5, z, '#26292d');         // end cap
+    for (const k of [0.25, 0.7]) box(X - S * 3.5, gy + len * k, S * 7, S * 2, z, 'rgba(240,248,244,0.7)');
+    box(X - S * 3, top, S * 6, S * 8, z, '#26292d');                            // head
+    box(X - S * 3, top, S * 6, S * 0.7, z, '#4a5159');
+    box(X - S, top + S * 3, S * 2, S * 2, z, heating ? '#ff3b2f' : '#5c2a26');  // light
+  }
+
+  // Hang-on-back filter: the intake tube and strainer, and the spillway pouring back in beside it.
+  function drawFilter() {
+    const z = FILTER.z, X = FILTER.x * F.w, bot = WY + (FLOOR - WY) * 0.62;
+    box(X - S * 1.5, -S * 4, S * 3, bot + S * 4, z, '#2f3438');                 // intake
+    box(X - S * 1.5, -S * 4, S * 0.7, bot + S * 4, z, '#5f6870');
+    box(X - S * 3, bot, S * 6, S * 14, z, '#2a2e31');                           // strainer
+    for (let y = bot + S * 1.5; y < bot + S * 12.5; y += S * 2) box(X - S * 2, y, S * 4, S * 0.8, z, '#8fb4b6');
+    box(X - S * 3, bot + S * 14, S * 6, S * 1.5, z, '#1d1f22');
+    const sx = X - S * 22, sw = S * 16, ly = WY + S;                            // spillway lip, just above the sheet
+    box(sx, -S * 2, sw, ly + S * 2, z, '#2f3438');
+    box(sx, ly - S * 0.7, sw, S * 0.7, z, '#5f6870');
+    box(sx + S, ly, sw - S * 2, S * 9, z, 'rgba(235,252,248,0.5)');             // the falling sheet
+    for (let x = 0; x < sw - S * 2; x += S * 1.5) {
+      const y = reduceMotion ? S * 3 : (t * S * 30 + x * 7) % (S * 8);
+      box(sx + S + x, ly + y, S * 0.7, S * 1.5, z, 'rgba(255,255,255,0.7)');
+    }
+  }
+
+  // Stick-on thermometer inside the front glass, reading the water. The green band is 76–80°F.
+  function drawThermo() {
+    const X = F.l + F.w - S * 9, y1 = F.t + FLOOR - S * 6, h = S * 28, y0 = y1 - h;
+    const yAt = (d) => y1 - S * 4 - (d - 68) / 20 * (h - S * 6);
+    ctx.fillStyle = 'rgba(230,242,236,0.6)';
+    ctx.fillRect(X - S * 1.5, y0 - S * 2, S * 3, S * 2);                         // suction cup
+    ctx.fillStyle = 'rgba(20,44,48,0.5)';
+    ctx.fillRect(X - S * 1.5, y0, S * 3, h);
+    ctx.fillStyle = 'rgba(240,250,248,0.75)';
+    ctx.fillRect(X - S, y0 + S * 0.5, S * 2, h - S);
+    ctx.fillStyle = 'rgba(70,190,110,0.9)';
+    ctx.fillRect(X + S * 1.5, yAt(80), S * 0.5, yAt(76) - yAt(80));
+    ctx.fillStyle = 'rgba(30,40,44,0.85)';
+    for (let d = 68; d <= 88; d += 2) ctx.fillRect(X + S * 1.5, yAt(d), d % 10 ? S : S * 1.5, Math.max(1, S * 0.3));
+    ctx.fillStyle = '#e0402e';
+    ctx.fillRect(X - S * 0.5, yAt(temp), S, y1 - S * 2 - yAt(temp));
+    ctx.fillRect(X - S * 1.5, y1 - S * 3, S * 3, S * 3);                         // bulb
   }
 
   // The underside of the water surface, with glints and rings where bubbles popped.
@@ -892,7 +1041,7 @@
 
   function drawSubstrate() {
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(subTex, F.l, F.t + FLOOR - S * 3, subTex.width * S, subTex.height * S);
+    ctx.drawImage(subTex, F.l, F.t + FLOOR - S * 3, subTex.width * P, subTex.height * P);
     ctx.imageSmoothingEnabled = true;
   }
 
@@ -921,32 +1070,45 @@
     }
   }
 
-  // LED bar sitting on the side panes. We look at it from below, so we see its glowing underside.
-  function drawLamp() {
-    const x0 = F.w * 0.03, x1 = F.w * 0.97, z0 = 0.08, z1 = 0.26, zm = 0.17, yt = -S * 6, yb = -S * 3.5;
-    ctx.fillStyle = '#2b2f34';
-    for (const x of [x0 + S * 2, x1 - S * 3]) {
-      const p = proj(x, yb, zm), q = proj(x, 0, zm);
-      ctx.fillRect(p[0], p[1], S * p[2], q[1] - p[1]);
-    }
+  // The LED strip under the hood, seen from below through the strip of air, and its glow.
+  function drawLED() {
+    const x0 = F.w * 0.04, x1 = F.w * 0.96, z0 = 0.1, z1 = 0.2, zm = 0.15;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const g0 = proj(x0, yb, zm), g1 = proj(x0, WY, zm);
+    const g0 = proj(x0, 0, zm), g1 = proj(x0, WY * 2, zm);
     const gr = ctx.createLinearGradient(0, g0[1], 0, g1[1]);
-    gr.addColorStop(0, 'rgba(255,244,210,0.28)');
-    gr.addColorStop(1, 'rgba(255,244,210,0.04)');
+    gr.addColorStop(0, 'rgba(255,248,225,0.3)');
+    gr.addColorStop(1, 'rgba(255,248,225,0)');
     ctx.fillStyle = gr;
-    poly([g0, proj(x1, yb, zm), proj(x1, WY, zm), g1]);
+    poly([g0, proj(x1, 0, zm), proj(x1, WY * 2, zm), g1]);
     ctx.restore();
-    ctx.fillStyle = '#1e2125';
-    for (const x of [x0, x1]) poly([proj(x, yt, z0), proj(x, yt, z1), proj(x, yb, z1), proj(x, yb, z0)]);
-    ctx.fillStyle = '#fff3d0';
-    poly([proj(x0, yb, z0), proj(x1, yb, z0), proj(x1, yb, z1), proj(x0, yb, z1)]);
-    const f = [proj(x0, yt, z0), proj(x1, yt, z0), proj(x1, yb, z0), proj(x0, yb, z0)];
-    ctx.fillStyle = '#2b2f34';
-    poly(f);
+    ctx.fillStyle = '#fffbea';
+    poly([proj(x0, 0, z0), proj(x1, 0, z0), proj(x1, 0, z1), proj(x0, 0, z1)]);
+  }
+
+  // The hood on top, with a feeding door that flips up while food goes in.
+  function drawHood() {
+    const g = Math.max(2, Math.round(S * 1.25)), k = Math.max(1, Math.round(S / 2));
+    const L = F.l - g - k, w = F.w + (g + k) * 2, hh = S * 6, T = F.t - hh;
+    const dl = F.l + F.w * 0.44, dw = F.w * 0.12;
+    const o = clamp(Math.min(door / 0.25, (1.2 - door) / 0.2), 0, 1);
+    if (o) {
+      const lift = S * 4.5 * o;
+      ctx.fillStyle = '#3a4047';
+      ctx.fillRect(dl, T - lift, dw, lift);
+      ctx.fillStyle = '#5a636c';
+      ctx.fillRect(dl, T - lift, dw, k);
+    }
+    ctx.fillStyle = '#25292d';
+    ctx.fillRect(L, T, w, hh);
     ctx.fillStyle = '#4a5159';
-    ctx.fillRect(f[0][0], f[0][1], f[1][0] - f[0][0], Math.max(1, S / 2));
+    ctx.fillRect(L, T, w, k);                       // top edge catches the light
+    ctx.fillStyle = '#16181b';
+    ctx.fillRect(L, F.t - k, w, k);                 // bottom lip
+    ctx.fillRect(dl, T, k, hh * 0.6);               // door seams
+    ctx.fillRect(dl + dw - k, T, k, hh * 0.6);
+    if (o) ctx.fillRect(dl, T, dw, k * 2);          // the gap where the door was
+    else { ctx.fillStyle = '#5a636c'; ctx.fillRect(dl + dw / 2 - S * 2, T + S * 1.5, S * 4, k); } // grip
   }
 
   // The glass box itself: corner edges, silicone seams, the top edge, and a black base trim.
@@ -1011,22 +1173,24 @@
     drawRays();
     drawShadows();
     drawMotes(true);
-    const list = [...items, ...food, ...bubbles, STONE].sort((a, b) => b.z - a.z); // far to near
+    const list = [...items, ...food, ...bubbles, STONE, HEATER, FILTER].sort((a, b) => b.z - a.z); // far to near
     for (const o of list) {
       if (o.type) { if (!(o === drag?.item && drag.moved)) (isFish(o) ? drawFish : drawDecor)(o); }
       else if (o.k === 'food') drawFood(o);
       else if (o.k === 'bub') drawBubble(o);
-      else drawStone();
+      else o.draw();
     }
     drawMotes(false);
     drawSurface();
     drawAir();
+    drawLED();
     drawSubstrate();
+    drawThermo();
     drawGlass();
     ctx.restore();
 
-    drawLamp();
     drawFrame();
+    drawHood();
     if (hover && items.includes(hover) && !drag) drawLabel(hover);
     if (!items.length) {
       ctx.font = `italic ${18 * DPR}px Literata, Georgia, serif`;
@@ -1077,9 +1241,9 @@
   // The ghost is the sprite at the size it has at its depth; offsets are kept in device px.
   function startGhost(type, flip, s) {
     const b = base[type], w = b.w * S * s / DPR, h = b.h * S * s / DPR;
-    ghost.width = b.w;
-    ghost.height = b.h;
-    gctx.clearRect(0, 0, b.w, b.h);
+    ghost.width = b.c.width;
+    ghost.height = b.c.height;
+    gctx.clearRect(0, 0, b.c.width, b.c.height);
     gctx.drawImage(b.c, 0, 0);
     ghost.style.width = w + 'px';
     ghost.style.height = h + 'px';
@@ -1138,6 +1302,7 @@
       drag.moved = true;
       startGhost(drag.type, drag.item && isFish(drag.item) && drag.item.face < 0, drag.s);
       if (drag.item) tray.classList.add('removing');
+      if (drag.fromTray) setOpen(false); // get the open tray out of the way of the tank
       document.body.style.cursor = 'grabbing';
     }
     moveGhost(e);
@@ -1213,9 +1378,9 @@
     btn.dataset.type = id;
     btn.setAttribute('aria-label', `Add ${d.name.toLowerCase()}`);
     const thumb = document.createElement('canvas');
-    thumb.width = b.w; thumb.height = b.h;
+    thumb.width = b.c.width; thumb.height = b.c.height;
     thumb.getContext('2d').drawImage(b.c, 0, 0);
-    const k = Math.max(1, Math.floor(Math.min(48 / b.w, 34 / b.h) * 2) / 2);
+    const k = Math.max(0.5, Math.floor(Math.min(48 / b.w, 34 / b.h) * 2) / 2);
     thumb.style.width = b.w * k + 'px';
     thumb.style.height = b.h * k + 'px';
     const label = document.createElement('span');
@@ -1223,11 +1388,34 @@
     btn.append(thumb, label);
     tray.querySelector(`[data-group="${d.kind}"]`).append(btn);
   }
+  // Floor beds: a swatch each; picking one repaints the floor.
+  for (const [id, d] of Object.entries(BEDS)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'aq-item';
+    btn.dataset.bed = id;
+    btn.setAttribute('aria-label', `${d.name} floor`);
+    const sw = canvas(24, 16);
+    let seed = 11;
+    paintBed(sw.getContext('2d'), 24, 16, () => ((seed = (seed * 16807) % 2147483647) / 2147483647), 0.8, id);
+    sw.className = 'aq-swatch';
+    const label = document.createElement('span');
+    label.textContent = d.name;
+    btn.append(sw, label);
+    btn.addEventListener('click', () => { setBed(id); save(); });
+    tray.querySelector('[data-group="floor"]').append(btn);
+  }
+  function setBed(id) {
+    bed = id;
+    for (const x of tray.querySelectorAll('[data-bed]')) x.setAttribute('aria-pressed', String(x.dataset.bed === id));
+    if (P) paintStatic();
+  }
   const tabs = tray.querySelectorAll('[data-tab]'), groups = tray.querySelectorAll('[data-group]');
   for (const tab of tabs) {
     tab.addEventListener('click', () => {
       for (const x of tabs) x.setAttribute('aria-pressed', String(x === tab));
       for (const g of groups) g.hidden = g.dataset.group !== tab.dataset.tab;
+      updateMore();
     });
   }
   // A mouse wheel scrolls the item strip sideways.
@@ -1238,6 +1426,38 @@
       e.preventDefault();
     }, { passive: false });
   }
+
+  // No scrollbar on the strip: a '>' shows while there's more to the right (tap it to scroll on).
+  const strip = $('aq-strip'), more = $('aq-more'), pull = $('aq-pull');
+  const shownGroup = () => tray.querySelector('.aq-group:not([hidden])');
+  function updateMore() {
+    const g = shownGroup();
+    strip.classList.toggle('more', !tray.classList.contains('open') && g.scrollLeft + g.clientWidth < g.scrollWidth - 2);
+  }
+  for (const g of groups) g.addEventListener('scroll', updateMore, { passive: true });
+  new ResizeObserver(updateMore).observe(strip);
+  more.addEventListener('click', () => shownGroup().scrollBy({ left: strip.clientWidth * 0.8, behavior: reduceMotion ? 'auto' : 'smooth' }));
+
+  // The pull tab opens the tray over the bottom of the tank to show every item. Its old height is kept
+  // as padding so the tank doesn't resize underneath it.
+  function setOpen(open) {
+    if (open === tray.classList.contains('open')) return;
+    tray.parentElement.style.paddingBottom = open ? tray.offsetHeight + 'px' : '';
+    tray.classList.toggle('open', open);
+    pull.setAttribute('aria-expanded', String(open));
+    pull.setAttribute('aria-label', open ? 'Show fewer items' : 'Show all items');
+    updateMore();
+  }
+  let pullY = null, pulled = false;
+  pull.addEventListener('pointerdown', (e) => { pullY = e.clientY; pulled = false; pull.setPointerCapture(e.pointerId); });
+  pull.addEventListener('pointermove', (e) => {
+    if (pullY === null || Math.abs(e.clientY - pullY) < 12) return;
+    setOpen(e.clientY < pullY);
+    pullY = e.clientY;
+    pulled = true;
+  });
+  for (const ev of ['pointerup', 'pointercancel']) pull.addEventListener(ev, () => { pullY = null; });
+  pull.addEventListener('click', () => { if (!pulled) setOpen(!tray.classList.contains('open')); pulled = false; });
 
   $('aq-share').addEventListener('click', share);
   $('aq-clear').addEventListener('click', () => {
@@ -1266,6 +1486,7 @@
     if (!shared) toast("That share link didn't work");
   }
   if (!shared) loadMine();
+  else setBed(bed);
   banner.hidden = !shared;
 
   requestAnimationFrame(frame);
