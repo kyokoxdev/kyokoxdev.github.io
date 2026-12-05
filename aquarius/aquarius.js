@@ -125,7 +125,17 @@
   const sc = (z) => 1 / (1 + K * z);
   const proj = (x, y, z) => { const s = sc(z); return [VP.x + (F.l + x - VP.x) * s, VP.y + (F.t + y - VP.y) * s, s]; };
   const unproj = (sx, sy, z) => { const s = sc(z); return [VP.x + (sx - VP.x) / s - F.l, VP.y + (sy - VP.y) / s - F.t]; };
-  const floorAt = (z) => FLOOR - SLOPE * z;
+  // Stone beds are heaped into gentle mounds (device px up from the flat floor); sand lies flat. The bed is
+  // levelled against the front glass so the stones seen through it stay the edge. Wavelengths are in sprite
+  // px, z scaled to the same units so the mounds are round rather than stretched along the depth.
+  const bump = (x, z) => {
+    const a = (BEDS[bed].relief || 0) * S;
+    if (!a) return 0;
+    const X = x / S / 7, Z = z * D / S / 7;
+    return a * Math.min(1, z * 4) * (0.6 * Math.sin(X + Z * 0.6) + 0.4 * Math.sin(X * 2.3 - Z * 1.4 + 1));
+  };
+  // Floor height at depth z; give x as well to land on the mounds (the rest of the tank treats them as flat).
+  const floorAt = (z, x) => FLOOR - SLOPE * z - (x === undefined ? 0 : bump(x, z));
   // Depth of the sand under screen row sy: solves sy = proj(_, floorAt(z), z) for z.
   const floorZ = (sy) => { const d = sy - VP.y, q = d * K + SLOPE; return q > 0 ? (F.t + FLOOR - VP.y - d) / q : 1; };
   // How squashed a flat circle on a horizontal plane at (y, z) looks (1 = seen from straight above).
@@ -163,9 +173,9 @@
     sand: { name: 'Sand', sand: ['#e3cf9f', '#cdb57f', '#f4e8c8', '#d6bf8a', '#9a8e7e'] },
     white: { name: 'White sand', sand: ['#ece8de', '#d6d0c2', '#fbfaf6', '#dfd9cb', '#a8a296'] },
     black: { name: 'Black sand', sand: ['#3c3a38', '#2a2826', '#5e5a55', '#34322f', '#8a8278'] },
-    gravel: { name: 'Gravel', base: '#5e5448', size: [2, 4], stones: ['#8a8478', '#a59c8c', '#6d675e', '#b8ae9a', '#7a6a58', '#c9bda4', '#9a8a70', '#ddd2b8'] },
-    pebbles: { name: 'Pebbles', base: '#3e3a34', size: [4, 8], stones: ['#9a9284', '#b8ae9a', '#6d675e', '#d4cab6', '#7a6a58', '#58524a', '#a89070', '#e2dccf'] },
-    blue: { name: 'Blue gravel', base: '#1e3a5a', size: [2, 4], stones: ['#2f6fb8', '#4a8ad8', '#1f4f8a', '#7ab4ec', '#3a5f9a', '#a8d0f4'] },
+    gravel: { name: 'Gravel', relief: 1.5, base: '#3a332b', size: [3, 6], stones: ['#8a8478', '#a59c8c', '#6d675e', '#b8ae9a', '#7a6a58', '#c9bda4', '#9a8a70', '#ddd2b8'] },
+    pebbles: { name: 'Pebbles', relief: 2.5, base: '#2a2622', size: [6, 12], stones: ['#9a9284', '#b8ae9a', '#6d675e', '#d4cab6', '#7a6a58', '#58524a', '#a89070', '#e2dccf'] },
+    blue: { name: 'Blue gravel', relief: 1.5, base: '#142a44', size: [3, 6], stones: ['#2f6fb8', '#4a8ad8', '#1f4f8a', '#7ab4ec', '#3a5f9a', '#a8d0f4'] },
   };
   let bed = 'sand';
   const motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random(), ph: rand(0, 6.28) }));
@@ -271,6 +281,7 @@
     const fd = 40 * R;
     floorTex = canvas(tw, fd);
     paintBed(floorTex.getContext('2d'), tw, fd, rnd, 0.6);
+    if (BEDS[bed].relief) shadeMounds(floorTex, fd);
     floorFrame = canvas(tw, fd);
     const ffg = floorFrame.getContext('2d');
     fPat = caustics.map((c) => ffg.createPattern(c, 'repeat'));
@@ -304,13 +315,13 @@
         sg.fillStyle = 'rgba(255,255,255,0.35)'; sg.fillRect(x, y, 1, 1);
         sg.fillStyle = 'rgba(0,0,0,0.3)'; sg.fillRect(x + s - 1, y + s - 1, 1, 1);
       }
+      for (let x = 0; x < tw; x++) {
+        const y0 = Math.round((1 + Math.sin(x / R * 0.21) * 0.6 + Math.sin(x / R * 0.07 + 2) * 0.8) * R);
+        sg.clearRect(x, 0, 1, y0);
+        sg.fillStyle = b.sand[2]; sg.fillRect(x, y0, 1, 1);
+      }
     } else {
-      paintBed(sg, tw, sh, rnd, 0.85);
-    }
-    for (let x = 0; x < tw; x++) {
-      const y0 = Math.round((1 + Math.sin(x / R * 0.21) * 0.6 + Math.sin(x / R * 0.07 + 2) * 0.8) * R);
-      sg.clearRect(x, 0, 1, y0);
-      if (b.sand) { sg.fillStyle = b.sand[2]; sg.fillRect(x, y0, 1, 1); }
+      paintBed(sg, tw, sh, rnd, 0.9, bed, R); // seen side on through the glass: rounder, and the top row pokes up
     }
     const dark = sg.createLinearGradient(0, gravel, 0, sh);
     dark.addColorStop(0, 'rgba(20,14,8,0)');
@@ -332,29 +343,81 @@
   }
 
   // Paint a bed into g: grit and ripples for sand, or packed stones, squash = how flat they look.
-  function paintBed(g, w, h, rnd, squash, id = bed) {
+  // top: for stones, rows above it stay clear, so the top layer of stones makes a lumpy outline.
+  function paintBed(g, w, h, rnd, squash, id = bed, top = 0) {
     const b = BEDS[id];
-    g.fillStyle = b.sand ? b.sand[0] : b.base;
+    if (!b.sand) { paintStones(g, w, h, rnd, squash, b, top); return; }
+    g.fillStyle = b.sand[0];
     g.fillRect(0, 0, w, h);
-    if (b.sand) {
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const r = rnd();
-        const ripple = Math.sin(y / R * 1.3 + Math.sin(x / R * 0.09) * 1.8) > 0.82;
-        const col = r < 0.012 ? b.sand[4] : r < 0.07 ? b.sand[1] : r < 0.12 ? b.sand[2] : ripple ? b.sand[3] : null;
-        if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const r = rnd();
+      const ripple = Math.sin(y / R * 1.3 + Math.sin(x / R * 0.09) * 1.8) > 0.82;
+      const col = r < 0.012 ? b.sand[4] : r < 0.07 ? b.sand[1] : r < 0.12 ? b.sand[2] : ripple ? b.sand[3] : null;
+      if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+    }
+  }
+
+  // Light the mounds: slopes facing the light (above, a little left and behind) brighten, the rest darken.
+  function shadeMounds(c, fd) {
+    const w = c.width, g = c.getContext('2d'), img = g.getImageData(0, 0, w, fd), px = img.data, e = S;
+    for (let ty = 0; ty < fd; ty++) {
+      const z = 1 - (ty + 0.5) / fd, ez = e / D;
+      for (let tx = 0; tx < w; tx++) {
+        const x = (tx + 0.5) * P;
+        const dx = (bump(x + e, z) - bump(x - e, z)) / (2 * e), dz = (bump(x, z + ez) - bump(x, z - ez)) / (2 * e);
+        const m = Math.round((0.4 * dx + 0.8 - 0.45 * dz) / Math.hypot(dx, 1, dz) / 0.8 * 10) / 10, k = (ty * w + tx) * 4;
+        px[k] = Math.min(255, px[k] * m); px[k + 1] = Math.min(255, px[k + 1] * m); px[k + 2] = Math.min(255, px[k + 2] * m);
       }
-      return;
     }
-    const [lo, hi] = b.size;
-    for (let i = 0, n = w * h / (lo * hi * squash) * 1.5; i < n; i++) {
-      const sw = lo + Math.floor(rnd() * (hi - lo + 1)), sh = Math.max(2, Math.round(sw * squash));
-      const x = Math.floor(rnd() * (w + sw)) - sw, y = Math.floor(rnd() * (h + sh)) - sh;
-      g.fillStyle = b.stones[Math.floor(rnd() * b.stones.length)];
-      if (sw < 4) g.fillRect(x, y, sw, sh);
-      else { g.fillRect(x + 1, y, sw - 2, sh); g.fillRect(x, y + 1, sw, sh - 2); }
-      g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x + (sw < 4 ? 0 : 1), y + (sw < 4 ? 0 : 1), sw < 6 ? 1 : 2, 1);
-      g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(x + 1, y + sh - 1, Math.max(1, sw - 2), 1);
+    g.putImageData(img, 0, 0);
+  }
+
+  // Stones as little lit domes, each a slightly lumpy ellipse with a contact shadow under it, laid far to
+  // near (top row to bottom) so nearer stones sit on and overlap the ones behind. Shading is stepped
+  // to keep it pixel art. The base colour is the dark you see down in the gaps.
+  function paintStones(g, w, h, rnd, squash, b, top) {
+    const img = g.createImageData(w, h), px = img.data, base = toRGBA(b.base), cols = b.stones.map(toRGBA);
+    const [lo, hi] = b.size, gapY = Math.round(top + lo * squash * 0.5);
+    for (let y = Math.max(0, gapY); y < h; y++) for (let x = 0; x < w; x++) {
+      const k = (y * w + x) * 4, n = 0.8 + rnd() * 0.25; // a little grit in the gaps
+      px[k] = base[0] * n; px[k + 1] = base[1] * n; px[k + 2] = base[2] * n; px[k + 3] = 255;
     }
+    const stones = [];
+    for (let i = 0, n = w * (h - top) / (lo * hi * squash) * 2.2; i < n; i++) {
+      const rx = (lo + rnd() * (hi - lo)) / 2, ry = Math.max(0.8, rx * squash);
+      stones.push({ x: rnd() * (w + 2 * rx) - rx, y: top + ry * 0.7 + rnd() * (h - top), rx, ry, col: cols[Math.floor(rnd() * cols.length)],
+        a: rnd() * 6.28, b: rnd() * 6.28, sp: 0.7 + rnd() * 0.3 });
+    }
+    // Scattered centres thin out near the top edge, so pack one extra row along it to close the gaps.
+    for (let x = -hi / 2; x < w + hi / 2;) {
+      const rx = (lo + rnd() * (hi - lo)) / 2, ry = Math.max(0.8, rx * squash);
+      stones.push({ x: x + rx, y: top + ry * (0.7 + rnd() * 0.5), rx, ry, col: cols[Math.floor(rnd() * cols.length)],
+        a: rnd() * 6.28, b: rnd() * 6.28, sp: 0.7 + rnd() * 0.3 });
+      x += rx * (1.4 + rnd() * 0.4);
+    }
+    stones.sort((p, q) => p.y - q.y);
+    const L = [-0.35, -0.6, 0.72]; // light from above, a bit left and from the back
+    for (const s of stones) {
+      // Lumpy outline radius at angle t, in units of the ellipse.
+      const rr = (t) => 1 + 0.13 * Math.cos(2 * t + s.a) + 0.07 * Math.cos(3 * t + s.b);
+      const x0 = Math.floor(s.x - s.rx - 1), x1 = Math.ceil(s.x + s.rx + 1), y0 = Math.floor(s.y - s.ry - 1), y1 = Math.ceil(s.y + s.ry * 1.5 + 1);
+      for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) for (let x = Math.max(0, x0); x < Math.min(w, x1); x++) {
+        const k = (y * w + x) * 4, dx = (x + 0.5 - s.x) / s.rx, dy = (y + 0.5 - s.y) / s.ry, r = rr(Math.atan2(dy, dx));
+        const d = (dx * dx + dy * dy) / (r * r);
+        if (d >= 1) {
+          // Contact shadow: a darker patch just below and right of the stone, over whatever is there.
+          const sx = dx - 0.15, sy = (dy - 0.45) / 1.15;
+          if (px[k + 3] && sx * sx + sy * sy < r * r * 1.1) { px[k] *= 0.6; px[k + 1] *= 0.6; px[k + 2] *= 0.62; }
+          continue;
+        }
+        const nz = Math.sqrt(1 - d), nx = dx / r * 0.8, ny = dy / r * 0.8;
+        const lit = Math.max(0, (nx * L[0] + ny * L[1] + nz * L[2]) / Math.hypot(nx, ny, nz));
+        let sh = Math.round((0.42 + 0.72 * lit) * 5) / 5 * (0.82 + 0.18 * nz);
+        const hl = lit > 0.97 ? 70 * s.sp : 0; // wet glint
+        px[k] = Math.min(255, s.col[0] * sh + hl); px[k + 1] = Math.min(255, s.col[1] * sh + hl); px[k + 2] = Math.min(255, s.col[2] * sh + hl); px[k + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
   }
 
   // Per frame, at texture resolution: lay the moving caustics over the sand and the backdrop.
@@ -788,16 +851,28 @@
     }
   }
 
-  // Sand: one strip per texture row, each scaled for its depth.
+  // The bed: one strip per texture row, far to near, each scaled for its depth. Over mounds a row is cut
+  // into sheared pieces that follow the surface, each reaching down to where the nearer row starts, so a
+  // slope facing us shows as a face and a nearer rise hides what's behind it. Far rows are thinner than
+  // a pixel or so, so there they're merged into strips to keep the number of draws down.
   function drawFloor() {
-    const rows = floorFrame.height, bw = floorBig.width;
-    for (let i = 0; i < rows; i++) {
-      const z0 = 1 - i / rows, z1 = 1 - (i + 1) / rows;
-      const a = proj(0, floorAt(z0), z0), b = proj(F.w, floorAt(z0), z0);
-      const c = proj(0, floorAt(z1), z1), d = proj(F.w, floorAt(z1), z1);
-      const xl = (a[0] + c[0]) / 2, xr = (b[0] + d[0]) / 2;
-      ctx.drawImage(floorBig, 0, i * P, bw, P, xl, a[1], xr - xl, c[1] - a[1] + 0.75);
+    const rows = floorFrame.height, bw = floorBig.width, N = BEDS[bed].relief ? Math.ceil(F.w / S / 8) : 1, sw = bw / N;
+    const rowY = (i) => proj(0, floorAt(1 - i / rows), 1 - i / rows)[1];
+    for (let i = 0, k = 1; i < rows; i += k) {
+      k = 1;
+      if (N > 1) while (i + k < rows && rowY(i + k) - rowY(i) < S * 0.75) k++;
+      const z0 = 1 - i / rows, z1 = 1 - (i + k) / rows;
+      for (let j = 0; j < N; j++) {
+        const x0 = F.w * j / N, x1 = F.w * (j + 1) / N;
+        const a = proj(x0, floorAt(z0, x0), z0), b = proj(x1, floorAt(z0, x1), z0);
+        const c = proj(x0, floorAt(z1, x0), z1), d = proj(x1, floorAt(z1, x1), z1);
+        const xl = (a[0] + c[0]) / 2, xr = (b[0] + d[0]) / 2, h = Math.max(c[1] - a[1], d[1] - b[1]);
+        if (h <= 0) continue;
+        ctx.setTransform(xr - xl, b[1] - a[1], 0, h + 0.75, xl, a[1]);
+        ctx.drawImage(floorBig, j * sw, i * P, sw, k * P, 0, 0, 1 + 0.75 / (xr - xl), 1);
+      }
     }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   // Glass seams at the back corners and along the top of the side panes.
@@ -836,7 +911,7 @@
     ctx.fillStyle = 'rgb(8,36,44)';
     for (const it of items) {
       if ((it === drag?.item && drag.moved) || beh(it) === 'glass') continue;
-      const fish = isFish(it), fy = floorAt(it.z), [x, y, s] = proj(it.x * F.w, fy, it.z);
+      const fish = isFish(it), fy = floorAt(it.z, it.x * F.w), [x, y, s] = proj(it.x * F.w, fy, it.z);
       const k = fish ? 1 - clamp((fy - it.y * F.h) / (F.h * 0.7), 0, 1) : 1;
       const rx = base[it.type].w * S * s * (fish ? 0.35 : 0.48) * (1.4 - 0.4 * k);
       ctx.globalAlpha = (fish ? 0.22 : 0.3) * k;
@@ -890,7 +965,7 @@
 
   function drawDecor(it) {
     const d = SPR[it.type], img = spr(it.open > 0 && d.open ? d.open : it.type, fogLv(it.z));
-    const [x, y, s] = proj(it.x * F.w, floorAt(it.z) + S, it.z); // sunk a pixel into the sand
+    const [x, y, s] = proj(it.x * F.w, floorAt(it.z, it.x * F.w) + S, it.z); // sunk a pixel into the sand
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(s, s);
@@ -919,7 +994,7 @@
 
   function drawStone() {
     const z = STONE.z, X = STONE.x * F.w, img = spr('airstone', fogLv(z));
-    const [x, y, s] = proj(X, floorAt(z) + S, z), w = img.width * s, h = img.height * s;
+    const [x, y, s] = proj(X, floorAt(z, X) + S, z), w = img.width * s, h = img.height * s;
     const top = proj(X + S * 2, -S * 3, z);
     ctx.fillStyle = 'rgba(28,46,48,0.55)';  // air line, up the corner and over the rim
     ctx.fillRect(top[0], top[1], Math.max(1, S * 0.8 * s), y - h - top[1]);
@@ -1134,7 +1209,7 @@
 
   function screenRect(it) {
     const b = base[it.type];
-    const [x, y, s] = isFish(it) ? proj(it.x * F.w, it.y * F.h, it.z) : proj(it.x * F.w, floorAt(it.z) + S, it.z);
+    const [x, y, s] = isFish(it) ? proj(it.x * F.w, it.y * F.h, it.z) : proj(it.x * F.w, floorAt(it.z, it.x * F.w) + S, it.z);
     const w = b.w * S * s, h = b.h * S * s;
     return { x: x - w / 2, y: isFish(it) ? y - h / 2 : y - h, w, h, s };
   }
@@ -1236,7 +1311,7 @@
     return { x: (e.clientX - r.left) * DPR, y: (e.clientY - r.top) * DPR };
   };
   const inRect = (r, e) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-  const anchor = (it) => (isFish(it) ? proj(it.x * F.w, it.y * F.h, it.z) : proj(it.x * F.w, floorAt(it.z) + S, it.z));
+  const anchor = (it) => (isFish(it) ? proj(it.x * F.w, it.y * F.h, it.z) : proj(it.x * F.w, floorAt(it.z, it.x * F.w) + S, it.z));
 
   // The ghost is the sprite at the size it has at its depth; offsets are kept in device px.
   function startGhost(type, flip, s) {
